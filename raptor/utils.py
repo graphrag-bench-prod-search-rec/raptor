@@ -128,10 +128,28 @@ def distances_from_embeddings(
             f"Unsupported distance metric '{distance_metric}'. Supported metrics are: {list(distance_metrics.keys())}"
         )
 
-    distances = [
-        distance_metrics[distance_metric](query_embedding, embedding)
-        for embedding in embeddings
-    ]
+    # Vectorised: numpy matrix op instead of O(N) scipy per-node calls.
+    # Cache the normalised embedding matrix per list id — built once per tree load.
+    if distance_metric == "cosine":
+        # Use id of the source dict (tree.all_nodes) rather than the derived list
+        # so the cache persists across queries on the same tree.
+        cache_key = id(embeddings[0]) if embeddings else 0  # first emb is unique per tree
+        if not hasattr(distances_from_embeddings, "_matrix_cache"):
+            distances_from_embeddings._matrix_cache = {}
+        if cache_key not in distances_from_embeddings._matrix_cache:
+            M = np.array(embeddings, dtype=np.float32)
+            norms = np.linalg.norm(M, axis=1, keepdims=True)
+            distances_from_embeddings._matrix_cache[cache_key] = M / (norms + 1e-12)
+        M_norm = distances_from_embeddings._matrix_cache[cache_key]
+        q = np.array(query_embedding, dtype=np.float32)
+        q_norm = q / (np.linalg.norm(q) + 1e-12)
+        cosine_sim = M_norm @ q_norm
+        distances = (1.0 - cosine_sim).tolist()
+    else:
+        distances = [
+            distance_metrics[distance_metric](query_embedding, embedding)
+            for embedding in embeddings
+        ]
 
     return distances
 
